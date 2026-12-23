@@ -2,13 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, sahar]
   pull_request:
-    # ready_for_review on top of the default three: `merge-gate.sh rerun`
-    # marks a pull request draft and then ready, so CI tests it against the
-    # current main without a push. A re-run would not: it keeps the merge
-    # with main its first run made.
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
 
 # Least privilege: nothing in this workflow writes to the repo, checks, or packages.
 permissions:
@@ -25,7 +21,7 @@ concurrency:
 
 jobs:
   swift:
-    name: Swift test and release build (${{ matrix.label }})
+    name: Swift ${{ matrix.part }} (${{ matrix.label }})
     # One job per macOS major release GitHub hosts, each on its image's
     # default Xcode (no xcode-select). GitHub picks the point release and
     # moves it forward, so the first step records the one each run used.
@@ -34,13 +30,24 @@ jobs:
     # On 2026-10-11 these were macOS 26.6.2 (25G83) and 27.0.1 (26A434).
     strategy:
       fail-fast: false
+      # RecoveryScriptTests takes about two thirds of the test time, so it
+      # runs as two parts beside the rest. The regular expressions split the
+      # suite with nothing left out and nothing run twice: SCRIPTS_A is the
+      # first part, the second is every other RecoveryScriptTests case, and
+      # the app part is every case outside that class.
       matrix:
+        label: [macOS 26, macOS 27]
+        part: [app tests and release build, recovery tests A, recovery tests B]
         include:
-          - image: macos-26
-            label: macOS 26
-          - image: xcode-27
-            label: macOS 27
+          - label: macOS 26
+            image: macos-26
+          - label: macOS 27
+            image: xcode-27
     runs-on: ${{ matrix.image }}
+    env:
+      PART: ${{ matrix.part }}
+      SCRIPTS: 'RecoveryScriptTests/'
+      SCRIPTS_A: 'RecoveryScriptTests/test[A-I]'
     # The test watchdog below allows 50 minutes for swift test, which builds
     # the tests and then runs them; the other 10 cover setup, the release
     # build and the lid simulation check.
@@ -50,24 +57,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Note which main this run tests
-        # A pull_request run tests a merge of the pull request into main as
-        # main was when the run started, and a re-run keeps that merge.
-        # .github/scripts/merge-gate.sh check reads this note to tell whether
-        # a passing result still covers the current main. git cat-file reads
-        # the parent lines from the merge commit itself, which the shallow
-        # checkout has.
-        if: github.event_name == 'pull_request'
-        run: |
-          parents=$(git cat-file -p HEAD | sed -n 's/^parent //p')
-          base=$(printf '%s\n' "$parents" | sed -n 1p)
-          head=$(printf '%s\n' "$parents" | sed -n 2p)
-          if [ -z "$head" ]; then
-            echo "::warning::HEAD is not a merge commit, so this run names no main"
-          else
-            echo "::notice title=Tested merge::main $base, pull request head $head"
-          fi
 
       - name: Print macOS and toolchain versions
         # Also written to the job summary, so each run names the macOS
@@ -91,8 +80,7 @@ jobs:
 
       - name: Syntax-check scripts with /bin/bash 3.2
         # The LaunchAgent runs backstop.sh with macOS /bin/bash 3.2, and
-        # install.sh and uninstall.sh run under it too, as does the
-        # maintainer's .github/scripts/merge-gate.sh. ShellCheck runs on
+        # install.sh and uninstall.sh run under it too. ShellCheck runs on
         # Linux and assumes bash 5, so bash 4 syntax passes lint. `bash -n`
         # parses each script under the real interpreter without executing
         # it; it rejects parse-level bash 4 syntax (;;&, |&, [[ -v x ]]).
@@ -120,11 +108,6 @@ jobs:
           fi
           echo "no bash 4 builtins or expansions found"
 
-      - name: Test the merge gate with /bin/bash 3.2
-        # merge-gate-test.sh runs merge-gate.sh against a stand-in for gh
-        # that answers from files, so it reads and writes nothing on GitHub.
-        run: /bin/bash .github/scripts/merge-gate-test.sh
-
       - name: Build release
         # docs/release-validation.md cites "no compiler warnings" as evidence,
         # so a warning fails this build instead of scrolling past. This and
@@ -132,6 +115,7 @@ jobs:
         # request's own code runs in this job, and it could change what a
         # later step does, for example by writing BASH_ENV to $GITHUB_ENV or
         # by editing the checkout.
+        if: startsWith(matrix.part, 'app')
         run: swift build -c release -Xswiftc -warnings-as-errors
 
       - name: Check the lid simulation is compiled out of the release binary
@@ -139,12 +123,15 @@ jobs:
         # release build above must lack the simulate-lid.sh watcher, and a
         # build with -DINSOMNIA_LID_SIMULATION (what build-app.sh adds
         # for INSOMNIA_LID_SIMULATION=1) must have it.
+        if: startsWith(matrix.part, 'app')
         run: scripts/check-lid-simulation-gate.sh
 
       - name: Install tmux
         # The hosted macOS image has no tmux, so the tmux integration tests skip.
         # Homebrew is preinstalled; on arm64 it links into /opt/homebrew/bin,
         # which is a path TmuxNudge probes. Unprivileged, runner-only install.
+        # The recovery tests use no tmux.
+        if: startsWith(matrix.part, 'app')
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
@@ -180,7 +167,13 @@ jobs:
         env:
           NSUnbufferedIO: "YES"
         run: |
-          INSOMNIA_TEST_SCRIPT_DUMP="$RUNNER_TEMP/test-scripts" swift test &
+          case "$PART" in
+            app*) select=(--skip "$SCRIPTS") ;;
+            *A) select=(--filter "$SCRIPTS_A") ;;
+            *B) select=(--filter "$SCRIPTS" --skip "$SCRIPTS_A") ;;
+            *) echo "::error::unknown part $PART"; exit 1 ;;
+          esac
+          INSOMNIA_TEST_SCRIPT_DUMP="$RUNNER_TEMP/test-scripts" swift test "${select[@]}" &
           test_pid=$!
           for ((i = 0; i < 3000; i++)); do
             kill -0 "$test_pid" 2>/dev/null || break
@@ -273,24 +266,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Note which main this run tests
-        # A pull_request run tests a merge of the pull request into main as
-        # main was when the run started, and a re-run keeps that merge.
-        # .github/scripts/merge-gate.sh check reads this note to tell whether
-        # a passing result still covers the current main. git cat-file reads
-        # the parent lines from the merge commit itself, which the shallow
-        # checkout has.
-        if: github.event_name == 'pull_request'
-        run: |
-          parents=$(git cat-file -p HEAD | sed -n 's/^parent //p')
-          base=$(printf '%s\n' "$parents" | sed -n 1p)
-          head=$(printf '%s\n' "$parents" | sed -n 2p)
-          if [ -z "$head" ]; then
-            echo "::warning::HEAD is not a merge commit, so this run names no main"
-          else
-            echo "::notice title=Tested merge::main $base, pull request head $head"
-          fi
-
       - name: Install ShellCheck
         run: |
           tools="$RUNNER_TEMP/shellcheck"
@@ -341,11 +316,6 @@ jobs:
             exit 1
           fi
 
-      - name: Test the merge gate with bash 5
-        # The macOS jobs run these tests with /bin/bash 3.2; the workflow
-        # that posts the merge-gate statuses runs on this runner's bash.
-        run: bash .github/scripts/merge-gate-test.sh
-
   lint-workflows:
     name: Lint workflows
     # actionlint checks workflow syntax, expressions and runner labels and
@@ -369,24 +339,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Note which main this run tests
-        # A pull_request run tests a merge of the pull request into main as
-        # main was when the run started, and a re-run keeps that merge.
-        # .github/scripts/merge-gate.sh check reads this note to tell whether
-        # a passing result still covers the current main. git cat-file reads
-        # the parent lines from the merge commit itself, which the shallow
-        # checkout has.
-        if: github.event_name == 'pull_request'
-        run: |
-          parents=$(git cat-file -p HEAD | sed -n 's/^parent //p')
-          base=$(printf '%s\n' "$parents" | sed -n 1p)
-          head=$(printf '%s\n' "$parents" | sed -n 2p)
-          if [ -z "$head" ]; then
-            echo "::warning::HEAD is not a merge commit, so this run names no main"
-          else
-            echo "::notice title=Tested merge::main $base, pull request head $head"
-          fi
 
       - name: Install actionlint
         run: |

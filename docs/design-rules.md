@@ -1,9 +1,140 @@
-# Review context for Insomnia
+# Design rules
 
-Plain markdown that Greptile reads alongside `.greptile/config.json`. The
-checkable rules live in that file; this one explains how the app and its
-recovery script split the work, and lists designs that are deliberate so
-they are not flagged again.
+Rules a change must keep, how the app and its recovery script split the work,
+and designs that look odd but are deliberate. Read this before changing
+anything in `Sources/Insomnia/Core`, `Sources/Insomnia/System` or `scripts`.
+
+## Rules
+
+- **Journal before change** (high). Any change to power state (sudo pmset
+  disablesleep or lowpowermode), to another process (SIGSTOP), to audio output
+  (volume or mute), to display or keyboard brightness, or to another app's
+  NSAppSleepDisabled (AppNap.swift, opt-in) is written to state.json first,
+  through Store.saveState (the journal helper in SessionManager), and that
+  write has returned without error before the change is made. If the write
+  fails the change is not made.
+- **Journal cleared only after confirmed undo** (high). A journal entry in
+  state.json is cleared only after the undo it records has been confirmed: the
+  pmset command exited 0, the SIGCONT was delivered to a verified pid, the
+  audio or brightness write returned without error. A failed, timed-out or
+  unverified undo leaves the entry in place so reconcile or backstop.sh
+  retries it, and a failure to clear an entry after a successful undo is
+  reported to the user and logged, not swallowed with try?.
+- **Journal shape in sync with scripts** (high). A change to the keys, types
+  or encoding of state.json (RuntimeState, FrozenProcess) or session.json
+  (Session) also updates journal_shape_problems and the key reads in
+  scripts/backstop.sh and scripts/uninstall.sh, states what the shell does
+  with the new key (undo it, keep it for the app, or ignore it), and adds or
+  changes cases in Tests/InsomniaTests/RecoveryScriptTests.swift. The app's
+  decoder keeps accepting a journal written by an older build or by
+  backstop.sh.
+- **Backstop armed before sleep is disabled** (high). Sleep is disabled (sudo
+  -n pmset -a disablesleep 1) only after session.json and the
+  sleepDisabledByUs journal entry are on disk and LaunchdBackstop.arm() has
+  returned without error. A failed arm rolls the start back and never reaches
+  pmset. The LaunchAgent plist at the trusted path only ever holds a plist
+  launchd actually loaded.
+- **Sudo is never sigkilled** (high). A privileged command (sudo -n pmset) is
+  never sent SIGKILL, in the app or in the scripts. On timeout it may get
+  SIGTERM, which sudo relays to pmset and waits for. A command still alive
+  after that is left running and reported with its pid, because killing sudo
+  orphans a root pmset that can change power state later, outside any
+  transaction.
+- **Recovery lock held while a command may run** (high). The recovery lock
+  (.recovery.lock: flock in RecoveryLock.swift, lockf on fd 9 in the scripts)
+  is not released, and no further undo runs, while a privileged command
+  started under it may still be running, or while the app binary that
+  backstop.sh runs for --resume-frozen may still send a signal: that binary
+  keeps the lock on fd 9 and ends itself after the lifetime the shell passes.
+  The lock file is never unlinked or replaced, so every holder locks the same
+  inode. Failing to acquire the lock means doing nothing, never proceeding
+  unlocked.
+- **Only verified pids are resumed** (high). SIGCONT is sent only to a
+  journaled pid whose recorded identity still matches the live process: start
+  time to the microsecond and boot session in the app, and in the app binary
+  that backstop.sh runs for entries that record startedAtMicros (Insomnia
+  --resume-frozen, with a time limit, run only when the installed bundle's
+  Info.plist declares InsomniaResumeFrozenVersion equal to
+  RESUME_FROZEN_VERSION; a timeout, a missing declaration, or any answer that
+  is not exactly one expected line per entry keeps the entries); start time to
+  the second and boot session in backstop.sh only for entries without
+  startedAtMicros. Provisional entries (identity nil, written before the
+  kernel confirmed the stop) and legacy frozenPids are never signaled and are
+  never cleared by the shell. A pid that cannot be observed stays journaled.
+  One exception: when the write confirming a freeze fails, LidActions.freeze
+  undoes the SIGSTOPs it sent moments earlier through cancelStops, checked
+  against the identity it read before the SIGSTOP and still holds in memory
+  (microseconds and boot session). That SIGCONT goes to a matching pid even if
+  it does not show as stopped yet, because a SIGSTOP can still be pending and
+  generating SIGCONT discards it. That rollback then removes the provisional
+  entries of the pids it resumed, that are gone, or that the freeze never
+  stopped, and keeps those it could not resume.
+- **No shell interpolation** (high). A child process is started with an
+  absolute executable path and an argument array: Shell.run,
+  Shell.run(timeout:), CancellableCommand.run, or Process with executableURL
+  and arguments. Nothing runs through /bin/sh -c, /bin/bash -c, zsh, osascript
+  with a built command string, or a string that has data interpolated into it.
+  No executable is resolved through PATH; Shell.locate picks from a fixed
+  candidate list of absolute paths.
+- **Scripts run under bash 3 2** (high). The scripts run under macOS /bin/bash
+  3.2 (the LaunchAgent runs backstop.sh with it; install.sh and uninstall.sh
+  run under it) and must parse with /bin/bash -n there. Do not use bash 4 or 5
+  features: mapfile or readarray, declare -A, ${var,,}, ${var^^}, ${var@Q},
+  negative array subscripts, wait -n, coproc, or |&. ShellCheck in CI runs on
+  Linux and does not catch these.
+- **Scripts call tools through fixed path variables** (high). Every tool that
+  changes the machine or reads process, power or launchd state is called
+  through the absolute-path variable declared at the top of the script (PMSET,
+  SUDO, PLUTIL, LOCKF, PS, KILL, SYSCTL, PGREP, OSASCRIPT, LAUNCHCTL,
+  CODESIGN, SWIFT, SWIFTC, ICONUTIL), never by bare name through PATH. A new
+  tool gets a new variable in that block, because RecoveryScriptTests and
+  PackagingTests patch exactly those lines in a private copy of the script to
+  substitute fakes. A script's own bounded-call helper may signal the child it
+  started with the shell builtin `kill`; every signal to a process the script
+  did not start goes through `$KILL`.
+- **Sudoers rule is four exact lines** (high). The file install.sh writes to
+  /etc/sudoers.d/insomnia grants NOPASSWD for exactly these four commands and
+  nothing else: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a
+  disablesleep 0, /usr/bin/pmset -b lowpowermode 1, /usr/bin/pmset -b
+  lowpowermode 0. No wildcard, no ALL, no bare /usr/bin/pmset, no other
+  command, and it is validated with visudo -cf before it is installed.
+  SleepGuard.swift runs only those four argument lists, and README.md,
+  docs/install.md, SECURITY.md and docs/spec.md list the same four.
+- **Behavior changes come with regression tests** (medium). A behavior change
+  comes with a regression test in Tests/InsomniaTests that exercises the
+  changed path and asserts the observable outcome (journal contents, the
+  fake's recorded calls and their order, the script's exit code and the
+  journal it leaves), not only that a mock method was called. App code is
+  tested through the injected system dependencies and the fakes in
+  TestSupport.swift with a temporary journal (TempHome, INSOMNIA_HOME);
+  scripts are tested through a patched private copy with fake tools, as
+  RecoveryScriptTests and PackagingTests do.
+- **Tests never touch the live machine** (high). A test never runs pmset with
+  arguments that change a setting, never signals a process it did not start
+  itself, never reads, adds or deletes login Keychain items, never writes
+  another app's preferences (CFPreferences or defaults), never runs
+  install.sh, uninstall.sh, backstop.sh or simulate-lid.sh unpatched against
+  the real home, and never touches ~/Library/Application Support/Insomnia,
+  ~/Library/LaunchAgents or /etc. tmux cases use a private server socket, not
+  the contributor's panes.
+- **Unified log keeps identifying data private** (high). Nothing
+  user-identifying reaches the unified log (os.Logger) as public: no SSID or
+  hotspot name, tmux target or pane id, process name, bundle id, app name,
+  path under the home directory, or pane content. Such values keep the default
+  private privacy; only fixed phrases, counts, numbers and error kinds may be
+  marked privacy: .public. The plain-text insomnia.log file is a separate
+  local file and may hold them (SECURITY.md).
+- **Real mac checks need hardware evidence** (high). New behavior that needs a
+  check on a real Mac adds an item to the 'Real-Mac checks before a release'
+  list in docs/releasing.md. A release's results in docs/release-validation.md
+  name the tested commit, the Mac, the macOS version, the date and the result
+  of each check. Passing tests, a source review or a green CI run are never
+  recorded as a real-Mac result.
+- **Writing style** (low). Docs, comments and user-facing strings use no em
+  dashes or en dashes (end the sentence or use a comma), sentence-case
+  headings, plain words (not crucial, robust, seamless, leverage, utilize, or
+  ensure as filler), active voice, the mechanism before the feeling, and
+  actual numbers where they exist. UI copy is short and says what happens.
 
 ## How recovery works
 
@@ -92,10 +223,10 @@ remove the recovery machinery while anything is still journaled. Battery
 and thermal floors run only while the app is alive; the backstop does not
 provide them.
 
-## Deliberate designs, do not flag
+## Deliberate designs
 
 Each entry names where the behavior lives, what it does, and why it stays.
-Flag a change that breaks one of these; do not flag the behavior itself.
+A change that breaks one of these is a bug; the behavior itself is not.
 
 - `SessionManager.swift`, `scheduleReassert` and the clean end path. The
   2 s second write of a lid-open brightness restore is not cancelled when
