@@ -601,10 +601,11 @@ final class AppServices {
 
     /// A reading taken while the lid is closed is the darkened value, never
     /// the user's, so the sampler only runs with the lid open, not under a
-    /// lid closed at a desk that counts as open. The sampler itself skips
-    /// anything not trustworthy at that moment.
+    /// lid closed at a desk that counts as open, nor just after that lid
+    /// opened, while the panel is still dark and its saved level is owed.
+    /// The sampler itself skips anything not trustworthy at that moment.
     private func sampleBrightnessIfLidOpen() {
-        guard running, !status.lidClosed, !lid.isShut else { return }
+        guard running, !status.lidClosed, !lid.isShut, !lid.openOwed else { return }
         sampler.sample()
     }
 

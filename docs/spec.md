@@ -238,14 +238,17 @@ recovery; newly written journals use `frozenProcesses`.
 - Lid close and open each run a fixed, reversible action list (below).
 - A closed lid with an external display connected (closed-display mode:
   an online display that is neither built in nor of vendor
-  `kDisplayVendorIDUnknown`) keeps the state delivered before it. Closed
-  at a desk, the lid stays open: no lid actions, the countdown keeps
-  running and the lid is no Low Power Mode cause. Unplugging the last
-  external display then delivers the close, and plugging one in again the
-  open, unless a saved display or keyboard brightness waits for the lid to
-  open. Closed in a bag, the lid stays closed when a display is plugged
-  in, until it opens, so the built-in panel and keyboard are only lit
-  again once they are uncovered.
+  `kDisplayVendorIDUnknown`) counts as open: no lid actions, the countdown
+  keeps running and the lid is no Low Power Mode cause. Unplugging the last
+  external display delivers the close, and plugging one in the open, also
+  for a lid that closed in a bag: the apps, the audio, the countdown and
+  Low Power Mode come back for the Mac in use at the desk. The built-in
+  panel and keyboard are still covered then, so a saved display or keyboard
+  brightness stays in the journal, and the lid itself opening is delivered
+  once more to restore it. The brightness sampler takes nothing between
+  that opening and its delivery. The watcher that runs while a closed lid's
+  sleep is owed (section 6) waits for the lid itself: a display plugged in
+  is no open to it, since unplugging that display must still sleep the Mac.
 - A closed lid whose display list cannot be read (`CGGetOnlineDisplayList`
   fails) may be at a desk or in a bag, so it is neither a close nor an
   open: the lid keeps the state delivered before it, and the observer
@@ -255,9 +258,8 @@ recovery; newly written journals use `frozenProcesses`.
   comes one debounce later. A read that finds no lid at all changes
   nothing either, and the reads go on. This read is the only thing the
   observer runs between events, and it stops with the observer. An
-  unreadable read does not replace the reading before it, so a lid closed
-  at a desk whose display then goes away is still a display loss. A
-  session that starts under such a lid, or that the app finds still
+  unreadable read does not replace the reading before it. A session that
+  starts under such a lid, or that the app finds still
   running at launch, takes it as closed, as it takes a lid in a bag: the
   countdown redraw stops and the lid is a Low Power Mode cause, but
   Insomnia mutes, freezes, darkens and locks nothing for it.
@@ -513,8 +515,9 @@ retry, unless a newer failure has taken its place.
 A session that starts, or that reconcile resumes at launch, while the lid
 reads closed starts with the countdown redraw stopped: the lid observer
 reports changes only, so no close event arrives for it. The next lid open
-restarts the redraw. A lid closed at a desk reads open then, unless
-reconcile keeps lid-close actions from a close in that session.
+restarts the redraw. A lid closed at a desk reads open then, and reconcile
+undoes the lid-close actions of a close in that session, all but the saved
+brightness, which waits for the lid itself to open (section 3).
 Freeze scope rules:
 
 - Two scopes. The explicit freeze list: apps the user picks by bundle id from

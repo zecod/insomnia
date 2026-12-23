@@ -152,58 +152,106 @@ final class LidObserverTests: XCTestCase {
         observer.handleInterest()
         await waitUntil("the close was never delivered") { !events.isEmpty }
         XCTAssertEqual(events, ["change true"])
-        XCTAssertTrue(observer.closedByDisplayLoss)
 
         reading = .closedAtDesk
         observer.handleInterest()
         await waitUntil("the open was never delivered") { events.count >= 2 }
         XCTAssertEqual(events, ["change true", "change false"])
-        XCTAssertFalse(observer.closedByDisplayLoss)
     }
 
-    /// A saved brightness only a lid open may restore keeps a lid closed by
-    /// its display's unplugging closed when the display comes back.
-    func testADisplayBackLeavesTheLidClosedWhileABrightnessWaits() async {
+    /// Closed with nothing attached, then a display plugged in (issue #184):
+    /// the Mac is in use at a desk, so the lid counts as open, though it is
+    /// still shut. The lid itself opening then changes nothing more.
+    func testALidClosedInABagOpensWhenADisplayIsPluggedIn() async {
         let observer = makeObserver()
-        observer.brightnessJournaled = { true }
-        reading = .closedAtDesk
-        observer.handleInterest()
         reading = .closed
         observer.handleInterest()
         await waitUntil("the close was never delivered") { !events.isEmpty }
-        XCTAssertTrue(observer.closedByDisplayLoss)
 
         reading = .closedAtDesk
         observer.handleInterest()
-        await pastTheDebounce()
-        XCTAssertEqual(events, ["change true"], "the display's return opened a lid a brightness waits under")
+        await waitUntil("the open was never delivered") { events.count >= 2 }
+        XCTAssertEqual(events, ["change true", "change false"])
+        XCTAssertFalse(observer.isClosed)
+        XCTAssertTrue(observer.isShut)
+        XCTAssertFalse(observer.openOwed)
 
+        reading = .open
+        observer.handleInterest()
+        await pastTheDebounce()
+        XCTAssertEqual(events, ["change true", "change false"])
+        XCTAssertFalse(observer.isShut)
+    }
+
+    /// The same with a brightness saved at the close: only the lid itself
+    /// opening can restore it, so that open is delivered too, once.
+    func testTheLidOpeningIsDeliveredAgainWhileABrightnessWaits() async {
+        let observer = makeObserver()
+        observer.brightnessJournaled = { true }
+        reading = .closed
+        observer.handleInterest()
+        await waitUntil("the close was never delivered") { !events.isEmpty }
+        reading = .closedAtDesk
+        observer.handleInterest()
+        await waitUntil("the open was never delivered") { events.count >= 2 }
+        XCTAssertTrue(observer.openOwed)
+
+        reading = .open
+        observer.handleInterest()
+        XCTAssertTrue(observer.openOwed, "the open is still waiting out the debounce")
+        await waitUntil("the lid opening was never delivered") { events.count >= 3 }
+        XCTAssertEqual(events, ["change true", "change false", "change false"])
+        XCTAssertFalse(observer.openOwed)
+
+        observer.handleInterest()
+        await pastTheDebounce()
+        XCTAssertEqual(events.count, 3, "an open lid was delivered open again")
+    }
+
+    /// A lid that opens for less than the debounce at a desk still owes its
+    /// open, and unplugging the display is an ordinary close.
+    func testAnOwedOpenSurvivesAFlapAndAnUnpluggedDisplay() async {
+        let observer = makeObserver()
+        observer.brightnessJournaled = { true }
+        observer.seed(closed: false)
+        reading = .closedAtDesk
+        observer.handleInterest()
+        reading = .open
+        observer.handleInterest()
+        reading = .closedAtDesk
+        observer.handleInterest()
+        await pastTheDebounce()
+        XCTAssertEqual(events, [])
+        XCTAssertTrue(observer.openOwed)
+
+        reading = .closed
+        observer.handleInterest()
+        await waitUntil("the close was never delivered") { !events.isEmpty }
         reading = .open
         observer.handleInterest()
         await waitUntil("the open was never delivered") { events.count >= 2 }
         XCTAssertEqual(events, ["change true", "change false"])
+        XCTAssertFalse(observer.openOwed)
     }
 
-    /// Closed with nothing attached, then a display plugged in: still
-    /// closed, until the lid opens.
-    func testALidClosedInABagStaysClosedWhenADisplayIsPluggedIn() async {
-        let observer = makeObserver()
+    /// The observer that watches a lid whose sleep is owed: a display
+    /// plugged in is no open, or one unplugged again would leave a closed
+    /// Mac awake.
+    func testAnObserverThatWaitsForTheLidItselfIgnoresADisplay() async {
+        let observer = LidObserver(read: { [unowned self] in self.reading }, debounce: debounce, deskCountsAsOpen: false)
+        observer.onChange = { [unowned self] closed in self.events.append("change \(closed)") }
         reading = .closed
-        observer.handleInterest()
-        await waitUntil("the close was never delivered") { !events.isEmpty }
-        XCTAssertFalse(observer.closedByDisplayLoss)
-
+        observer.seed(closed: true)
         reading = .closedAtDesk
         observer.handleInterest()
         await pastTheDebounce()
-        XCTAssertEqual(events, ["change true"], "a display plugged into a closed lid opened it")
+        XCTAssertEqual(events, [])
         XCTAssertTrue(observer.isClosed)
 
         reading = .open
         observer.handleInterest()
-        await waitUntil("the open was never delivered") { events.count >= 2 }
-        XCTAssertEqual(events, ["change true", "change false"])
-        XCTAssertFalse(observer.isShut)
+        await waitUntil("the open was never delivered") { !events.isEmpty }
+        XCTAssertEqual(events, ["change false"])
     }
 
     /// A display that comes back within the debounce leaves the lid open.
@@ -220,10 +268,9 @@ final class LidObserverTests: XCTestCase {
     }
 
     /// A lid closed at a desk loses its display, and the debounce finds the
-    /// lid open with no event for it. The lid is no longer at a desk, so
-    /// closing it again is an ordinary close, and a display plugged in then
-    /// leaves it closed.
-    func testAnOpenLidFoundWhenTheDebounceEndsIsNoLongerAtADesk() async {
+    /// lid open with no event for it: nothing is delivered. Closing it again
+    /// is an ordinary close, and a display plugged in then opens it.
+    func testAnOpenLidFoundWhenTheDebounceEndsDeliversNothing() async {
         let observer = makeObserver()
         reading = .closedAtDesk
         observer.handleInterest()
@@ -238,22 +285,27 @@ final class LidObserverTests: XCTestCase {
         observer.handleInterest()
         await waitUntil("the close was never delivered") { events.count >= 2 }
         XCTAssertEqual(events, ["settled false", "change true"])
-        XCTAssertFalse(observer.closedByDisplayLoss, "a lid closed after it read open lost a display")
 
         reading = .closedAtDesk
         observer.handleInterest()
-        await pastTheDebounce()
-        XCTAssertEqual(events, ["settled false", "change true"], "a display plugged into a lid closed away from a desk opened it")
-        XCTAssertTrue(observer.isClosed)
+        await waitUntil("the open was never delivered") { events.count >= 3 }
+        XCTAssertEqual(events, ["settled false", "change true", "change false"])
+        XCTAssertFalse(observer.isClosed)
     }
 
-    func testTheSeedDecidesALidClosedAtADesk() {
+    /// A lid closed at a desk is open whatever the session took it for, and
+    /// one taken as closed (its display list could not be read then) gets
+    /// the open at the next read.
+    func testALidClosedAtADeskIsOpenHoweverItIsSeeded() async {
         let observer = makeObserver()
         reading = .closedAtDesk
-        observer.seed(closed: true)
-        XCTAssertTrue(observer.isClosed)
         observer.seed(closed: false)
         XCTAssertFalse(observer.isClosed)
+        observer.seed(closed: true)
+        XCTAssertFalse(observer.isClosed)
+        observer.handleInterest()
+        await waitUntil("the open was never delivered") { !events.isEmpty }
+        XCTAssertEqual(events, ["change false"])
         reading = .closed
         observer.seed(closed: false)
         XCTAssertTrue(observer.isClosed)
@@ -371,7 +423,6 @@ final class LidObserverTests: XCTestCase {
 
         XCTAssertEqual(events, ["change true"])
         XCTAssertEqual(readsAtChange, [readsWhenUnknown + 2], "the close was not delivered by the debounce after the read that saw it")
-        XCTAssertFalse(observer.closedByDisplayLoss)
         await pastTheDebounce()
         XCTAssertEqual(reads, readsWhenUnknown + 2, "the lid is still read again after the close")
     }
@@ -424,10 +475,9 @@ final class LidObserverTests: XCTestCase {
     }
 
     /// A lid closed at a desk, then a display list that cannot be read,
-    /// then no display: the unreadable read does not hide where the lid
-    /// was, so the close is a display loss and the display's return opens
-    /// the lid.
-    func testALidAtADeskThatLosesItsDisplayAcrossAnUnreadableListIsADisplayLoss() async {
+    /// then no display: the close is delivered, and the display's return
+    /// opens the lid.
+    func testALidAtADeskThatLosesItsDisplayAcrossAnUnreadableListCloses() async {
         let observer = makeObserver()
         defer { observer.stop() }
         reading = .closedAtDesk
@@ -441,7 +491,6 @@ final class LidObserverTests: XCTestCase {
         observer.handleInterest()
         await waitUntil("the close was never delivered") { !events.isEmpty }
         XCTAssertEqual(events, ["change true"])
-        XCTAssertTrue(observer.closedByDisplayLoss)
 
         reading = .closedAtDesk
         observer.handleInterest()
@@ -450,9 +499,8 @@ final class LidObserverTests: XCTestCase {
     }
 
     /// The display goes away and the list cannot be read before the
-    /// debounce ends: the close that comes once it reads is still a
-    /// display loss.
-    func testADisplayLossCutShortByAnUnreadableListIsStillADisplayLoss() async {
+    /// debounce ends: the close comes once it reads.
+    func testADisplayLossCutShortByAnUnreadableListStillCloses() async {
         let observer = makeObserver()
         defer { observer.stop() }
         reading = .closedAtDesk
@@ -468,7 +516,6 @@ final class LidObserverTests: XCTestCase {
         await waitUntil("the close was never delivered") { !events.isEmpty }
 
         XCTAssertEqual(events, ["change true"])
-        XCTAssertTrue(observer.closedByDisplayLoss)
     }
 
     /// The seed takes such a lid as it is told, as at a desk, and reads it
@@ -486,7 +533,6 @@ final class LidObserverTests: XCTestCase {
         await waitUntil("the close was never delivered") { !events.isEmpty }
 
         XCTAssertEqual(events, ["change true"])
-        XCTAssertTrue(observer.closedByDisplayLoss, "a lid taken as at a desk lost no display")
     }
 
     func testStopEndsTheReadsOfAnUnreadableDisplayList() async {

@@ -848,7 +848,7 @@ final class SessionManager {
             displayAssertions: IOPMDisplayAssertions(),
             notifier: notifier,
             closedLidSleep: IOKitClosedLidSleep(),
-            closedLidWatcher: LidObserver()
+            closedLidWatcher: LidObserver(deskCountsAsOpen: false)
         )
         let services = AppServices(
             paths: paths,
@@ -1767,8 +1767,9 @@ final class SessionManager {
         // command left running, would go unseen, and the next ask would
         // put the Mac to sleep. The watcher starts from the lid as it is
         // now; a lid already open is left to the ask's own check. A lid
-        // closed at a desk starts as closed: macOS keeps such a Mac awake,
-        // so the ask declines it, and the watcher still sees it open.
+        // closed at a desk starts and stays closed for this watcher
+        // (`deskCountsAsOpen`): macOS keeps such a Mac awake, so the ask
+        // declines it, and one unplugged again before the ask must sleep.
         closedLidWatcher.onChange = { [weak self] closed in
             if !closed { self?.lidOpenedWhileClosedLidSleepOwed() }
         }
@@ -2287,11 +2288,15 @@ final class SessionManager {
     }
 
     /// Undo every lid-close action recorded on disk: resume frozen pids,
-    /// clear the Docker marker, restore volume and mute. Used by lid open.
+    /// clear the Docker marker, restore volume, mute and brightness. Used by
+    /// lid open. A lid that counts as open at a desk is still shut, so the
+    /// brightness waits for the lid itself to open (`LidObserver.openOwed`).
     /// Refused while an unfinished command runs, the lid event is replayed
     /// once it has exited.
     func undoLidActions() async {
-        _ = await exclusive("lid open", owes: .lidEvent) { self.undoLidActionsInJournal() }
+        _ = await exclusive("lid open", owes: .lidEvent) {
+            self.undoLidActionsInJournal(underShutLid: self.clamshell() == true)
+        }
     }
 
     // MARK: Restore
@@ -2576,13 +2581,15 @@ final class SessionManager {
 
     /// Whether a lid close may still be in effect, so a muted output must
     /// wait for the lid open: the lid is closed or its state unknown, and a
-    /// session is running. Before the launch reconcile has taken a session
+    /// session is running. A lid closed at a desk that this session takes as
+    /// open is not: a display's own speakers get their volume back as they
+    /// connect. One it still takes as closed waits for that open. Before the launch reconcile has taken a session
     /// over, or when it could not, that session is only on disk, so
     /// session.json is read here, under the transaction's lock. One that
     /// has not expired, or that cannot be read, counts as running.
     private func lidCloseMayBeInEffect() -> Bool {
         guard clamshell() != false else { return false }
-        if session != nil { return true }
+        if session != nil { return countdownPaused || !lidAtDesk() }
         do {
             guard let onDisk = try store.loadSession() else { return false }
             return !onDisk.isExpired(at: clock())
@@ -2658,8 +2665,10 @@ final class SessionManager {
     }
 
     /// Shared body of lid open, reconcile (lid open) and `restoreAll()`;
-    /// each entry is journaled as soon as it is undone.
-    private func undoLidActionsInJournal() {
+    /// each entry is journaled as soon as it is undone. `underShutLid`
+    /// leaves the display and keyboard brightness in the journal: the lid
+    /// counts as open at a desk, with both still covered.
+    private func undoLidActionsInJournal(underShutLid: Bool = false) {
         // Every error of this undo goes into one report at the end, so a
         // refused brightness restore, which recurs at every lid open and
         // launch, does not hide a failed resume, audio or write beside it.
@@ -2697,6 +2706,18 @@ final class SessionManager {
         // the menu, where the report below would replace it: it goes into
         // the report. A line left by an earlier run does not.
         let shownAbove = failCount == failsBefore ? nil : lastError.flatMap { $0 == audioWarning || $0 == uncleared?.message ? $0 : nil }
+        func reportErrors() {
+            guard !errors.isEmpty else { return }
+            fail(([shownAbove].compactMap { $0 } + errors).joined(separator: ". "))
+        }
+
+        if underShutLid {
+            if effectiveState.brightnessJournaled {
+                Log.info("lid closed at a desk: the saved display and keyboard brightness wait for the lid to open")
+            }
+            reportErrors()
+            return
+        }
 
         // Display and keyboard were darkened by us (spec section 4), not by
         // the OS: with the sleep guard on, macOS never turns the panel off on
@@ -2735,9 +2756,7 @@ final class SessionManager {
             let one = refused.count == 1
             errors.append("could not restore the brightness saved before the lid closed on this macOS build. \(refused.joined(separator: " ")) Set \(one ? "the level" : "the levels") with the brightness keys or Control Center; the saved \(one ? "value stays" : "values stay") in the journal for a version that can restore \(one ? "it" : "them")")
         }
-        if !errors.isEmpty {
-            fail(([shownAbove].compactMap { $0 } + errors).joined(separator: ". "))
-        }
+        reportErrors()
         if waiting.isEmpty {
             keptRecheckTask?.cancel()
         } else {
@@ -3318,17 +3337,18 @@ final class SessionManager {
                 dropDisplayWrite(reason: "the mode is not ours")
             }
             // Lid-close actions still on disk are undone only if the lid is
-            // open now. Closed (or unknown): they are already journaled and
-            // will be undone on the next lid open or at session end.
+            // open now, or closed at a desk, which counts as open: all but
+            // the brightness then, which waits for the lid itself. Closed
+            // (or unknown): they are already journaled and will be undone
+            // on the next lid open or at session end.
             let lidClosed = clamshell()
-            if lidClosed == false {
-                undoLidActionsInJournal()
+            let atDesk = lidClosed == true && lidAtDesk()
+            if lidClosed == false || atDesk {
+                undoLidActionsInJournal(underShutLid: atDesk)
             } else if state.hasLidActions {
                 Log.info("reconcile: lid \(lidClosed == nil ? "unknown" : "closed"), keeping lid-close actions")
             }
-            // A lid closed at a desk counts as open, unless the lid-close
-            // actions kept above show the lid closed for this session.
-            countdownPaused = lidClosed == true && (!lidAtDesk() || state.hasLidActions)
+            countdownPaused = lidClosed == true && !atDesk
             await armDeadline(s.endsAt)
             applyAppNapInJournal()
             syncScreenAwake()

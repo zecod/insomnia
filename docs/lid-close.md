@@ -17,8 +17,9 @@ A MacBook used closed on an external display is in use at a desk, so
 Insomnia does not act on that lid: the countdown keeps running and nothing
 is paused, muted or darkened. Unplug the display and the lid actions run
 then, apart from the darkening, which macOS already does under that lid;
-plug it in again and they are undone. A lid that closed in a bag stays
-closed for Insomnia when you plug in a display, until you open it. If macOS
+plug it in again and they are undone. The same goes for a Mac whose lid
+closed in a bag: plug in a display and your apps and sound come back, while
+the saved display and keyboard brightness wait until you open the lid. If macOS
 cannot list the displays when the lid closes, Insomnia does not act on the
 lid yet: it checks the list again every 2 seconds and decides once it can tell
 whether a display is connected.

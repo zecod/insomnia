@@ -20,15 +20,14 @@ enum LidReading: Equatable, Sendable {
 /// the list reads or the lid opens. A change is delivered only if the state
 /// is still the same 2 s later.
 ///
-/// A lid closed at a desk keeps the state delivered before it: closed with
-/// an external display connected, it stays open, and the countdown and the
-/// apps keep running; closed in a bag, it stays closed when a display is
-/// plugged in, until the lid opens and the built-in panel can be lit
-/// again. Unplugging the last external display of a lid closed at a desk
-/// delivers the close (`closedByDisplayLoss`), and plugging one in again
-/// the open. A closed lid whose display list cannot be read keeps the
-/// state delivered before it too, and drops a change waiting out the
-/// debounce, since it may be at a desk or in a bag.
+/// A lid closed at a desk counts as open: the Mac is in use on its external
+/// display, so the countdown and the apps keep running. Plugging a display
+/// into a lid closed in a bag delivers the open, and unplugging the last one
+/// the close. The built-in panel is still covered then, so a brightness
+/// saved at the close waits: when the lid itself opens, the open is
+/// delivered once more for it (`openOwed`). A closed lid whose display list
+/// cannot be read keeps the state delivered before it, and drops a change
+/// waiting out the debounce, since it may be at a desk or in a bag.
 @MainActor
 final class LidObserver {
     nonisolated static let debounce: TimeInterval = 2
@@ -39,8 +38,7 @@ final class LidObserver {
     /// Called on the main actor after the debounce, with `true` for closed.
     var onChange: ((Bool) -> Void)?
     /// Whether the journal holds a saved display or keyboard brightness.
-    /// Only a lid open may restore one, so while it does, a display plugged
-    /// in again leaves a lid closed by its unplugging closed.
+    /// Only the lid itself opening may restore one (`openOwed`).
     var brightnessJournaled: () -> Bool = { false }
 
     /// Last delivered state, refreshed from the registry when read. A
@@ -58,18 +56,19 @@ final class LidObserver {
 
     private let read: () -> LidReading?
     private let debounce: TimeInterval
+    private let deskCountsAsOpen: Bool
     private var lastDelivered: Bool = false
-    /// The close delivered last came from the last external display going
-    /// away under a lid already shut: a display plugged in again opens it,
-    /// unless a saved brightness waits for the lid to open.
-    private(set) var closedByDisplayLoss = false
-    private var pendingByDisplayLoss = false
+    /// The lid is shut and counts as open at a desk while the journal holds
+    /// a saved brightness. The lid opening is delivered then, though the lid
+    /// counts as open already, since only that open can restore it.
+    private(set) var openOwed = false
     /// The last reading other than `closedDisplaysUnknown`: a display list
     /// that cannot be read tells nothing new about the lid.
     private var lastReading: LidReading?
     /// The lid has read closed at a desk since it last read open, at an
     /// event or when the debounce ended, so a close now comes from its last
-    /// external display going away. Kept through unreadable display lists.
+    /// external display going away. Kept through unreadable display lists,
+    /// for the log.
     private var atDeskSinceOpen = false
     private var pending: Bool?
     private var debounceTimer: Timer?
@@ -90,10 +89,17 @@ final class LidObserver {
     private var screensObserver: NSObjectProtocol?
 
     /// `read` and `debounce` are injectable for tests; the app uses the
-    /// registry and the 2 s debounce.
-    init(read: @escaping () -> LidReading? = LidObserver.readLid, debounce: TimeInterval = LidObserver.debounce) {
+    /// registry and the 2 s debounce. With `deskCountsAsOpen` false, a lid
+    /// closed at a desk keeps the state delivered before it, so only the lid
+    /// itself opening is an open.
+    init(
+        read: @escaping () -> LidReading? = LidObserver.readLid,
+        debounce: TimeInterval = LidObserver.debounce,
+        deskCountsAsOpen: Bool = true
+    ) {
         self.read = read
         self.debounce = debounce
+        self.deskCountsAsOpen = deskCountsAsOpen
     }
 
     /// Registry and display list; nil when the lid is unavailable. The
@@ -148,16 +154,22 @@ final class LidObserver {
         !builtIn && vendor != UInt32(kDisplayVendorIDUnknown)
     }
 
-    /// Whether `reading` counts as closed: a lid closed at a desk keeps the
-    /// state delivered last, unless the display going away closed it, and
-    /// so does a closed lid whose display list cannot be read.
+    /// Whether `reading` counts as closed: a lid closed at a desk does not
+    /// (see `deskCountsAsOpen`), and a closed lid whose display list cannot
+    /// be read keeps the state delivered last.
     private func counts(_ reading: LidReading) -> Bool {
         switch reading {
         case .open: false
         case .closed: true
-        case .closedAtDesk: lastDelivered && (!closedByDisplayLoss || brightnessJournaled())
+        case .closedAtDesk: !deskCountsAsOpen && lastDelivered
         case .closedDisplaysUnknown: lastDelivered
         }
+    }
+
+    /// Whether `reading` is a change to deliver: the lid counts as something
+    /// else than it did last, or it opened with an open owed.
+    private func changes(_ reading: LidReading) -> Bool {
+        counts(reading) != lastDelivered || (reading == .open && openOwed)
     }
 
     /// Takes the lid from the registry, and a lid closed at a desk as
@@ -165,7 +177,6 @@ final class LidObserver {
     /// active. It takes a closed lid whose display list cannot be read the
     /// same way, and reads it again until the list reads.
     func seed(closed: Bool) {
-        closedByDisplayLoss = false
         let reading = read()
         switch reading {
         case .open?, nil: lastDelivered = false
@@ -174,6 +185,7 @@ final class LidObserver {
         }
         // A session takes a closed lid as open only at a desk.
         atDeskSinceOpen = reading == .closedAtDesk || (reading == .closedDisplaysUnknown && !closed)
+        openOwed = reading == .closedAtDesk && brightnessJournaled()
         if reading == .closedDisplaysUnknown {
             lastReading = nil
             readDisplaysAgainLater()
@@ -214,6 +226,10 @@ final class LidObserver {
         }
         let lid = lastReading == .closedAtDesk ? Self.atDesk(counted: lastDelivered) : lastDelivered ? "closed" : "open"
         Log.info("lid observer started (lid \(lid))")
+        // A session that took the lid as closed while its display list could
+        // not be read, and finds it at a desk now, gets the open with no
+        // display change to bring it.
+        handleInterest()
     }
 
     func stop() {
@@ -272,16 +288,15 @@ final class LidObserver {
             return
         }
         endDisplaysUnknown(reading)
-        let displayLoss = record(reading)
+        record(reading)
         let now = counts(reading)
-        guard now != lastDelivered else {
+        guard changes(reading) else {
             // Flapped back to the delivered state; drop the pending change.
             dropPending()
             return
         }
         guard pending != now else { return }
         pending = now
-        pendingByDisplayLoss = displayLoss
         debounceTimer?.invalidate()
         let timer = Timer(timeInterval: debounce, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.settle() }
@@ -308,13 +323,13 @@ final class LidObserver {
         }
         pending = nil
         if let reading { record(reading) }
-        guard let reading, case let now = counts(reading), now == candidate, now != lastDelivered else {
+        guard let reading, case let now = counts(reading), now == candidate, changes(reading) else {
             Log.info("lid observer: change flapped within \(Int(debounce)) s, ignored")
             settled(delivered: false)
             return
         }
         lastDelivered = now
-        closedByDisplayLoss = now && pendingByDisplayLoss
+        if reading == .open { openOwed = false }
         Log.info("lid \(now ? "closed" : "open")")
         onChange?(now)
         settled(delivered: true)
@@ -322,23 +337,21 @@ final class LidObserver {
 
     /// Takes a reading other than `closedDisplaysUnknown` into the lid's
     /// history, at an event or when the debounce ends, whether the reading
-    /// keeps a waiting change or drops it. Returns whether a close now
-    /// comes from the lid's last external display going away.
-    @discardableResult
-    private func record(_ reading: LidReading) -> Bool {
-        let displayLoss = reading == .closed && atDeskSinceOpen
+    /// keeps a waiting change or drops it.
+    private func record(_ reading: LidReading) {
         if reading == .closedAtDesk, lastReading != .closedAtDesk {
             Log.info("lid \(Self.atDesk(counted: counts(.closedAtDesk)))")
-        } else if displayLoss, lastReading != .closed {
+        } else if reading == .closed, atDeskSinceOpen, lastReading != .closed {
             Log.info("lid closed, and its last external display is gone")
         }
         switch reading {
         case .open: atDeskSinceOpen = false
-        case .closedAtDesk: atDeskSinceOpen = true
+        case .closedAtDesk:
+            atDeskSinceOpen = true
+            if deskCountsAsOpen, brightnessJournaled() { openOwed = true }
         case .closed, .closedDisplaysUnknown: break
         }
         lastReading = reading
-        return displayLoss
     }
 
     /// The lid reads closed and its display list cannot be read, so it may
@@ -406,7 +419,7 @@ final class LidObserver {
 protocol LidWatching: AnyObject {
     /// Called with `true` for closed.
     var onChange: ((Bool) -> Void)? { get set }
-    /// `closed`: whether a lid closed at a desk counts as closed to start
+    /// `closed`: whether a lid closed at a desk is taken as closed to start
     /// with (`LidObserver.seed`).
     func start(closed: Bool)
     func stop()
