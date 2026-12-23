@@ -1,0 +1,5 @@
+# Text files keep LF line endings on every system. The scripts run under
+# macOS /bin/bash, which reads a CR as part of the command.
+* text=auto eol=lf
+*.png binary
+*.icns binary
