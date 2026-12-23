@@ -20,9 +20,6 @@ Reference pages in https://github.com/krishhgg/Insomnia:
   still has to undo.
 - Never signal a pid taken from an old log line. Pids get reused. Check it with
   `ps -o pid,stat,lstart,command -p <pid>` first.
-- Kong's Insomnia API client uses the same support folder name.
-  `brew uninstall --zap insomnia` for that app moves this app's journal to the
-  Trash. Check which app the user means before anything like that.
 
 ## Check the state
 
