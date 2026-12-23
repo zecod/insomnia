@@ -589,6 +589,9 @@ final class SessionManager {
     /// `performEnd` for the callers that run it directly. Observed, for
     /// `isEnding`.
     private var endsRunning = 0
+    /// The journal as the current transaction found it, before a pending
+    /// write can finish a restore and leave nothing for performEnd to undo.
+    @ObservationIgnored private var journalWasCleanAtLock = false
     /// Tail of the lifecycle queue.
     @ObservationIgnored private var lifecycleTail: Task<Void, Never>?
     /// Lifecycle operations queued or running.
@@ -949,6 +952,7 @@ final class SessionManager {
             } catch {
                 return .failure(.journalUnreadable(self.refuseForUnreadableJournal(what, error)))
             }
+            self.journalWasCleanAtLock = self.state == .clean
             self.writeOwedEdits()
             self.settleDisplayAfterUnreadOff()
             let before = self.unfinishedCommand
@@ -1881,6 +1885,7 @@ final class SessionManager {
 
     private func restoreAndReportEnd(reason: EndReason) async -> EndOutcome {
         let had = session != nil
+        let idleQuit = reason == .quit && !had && journalWasCleanAtLock && !store.sessionEntryExists()
         if had { lastEndReason = reason }
         Log.info("session end (\(reason.rawValue))")
         stopTimers()
@@ -2029,7 +2034,9 @@ final class SessionManager {
             notifier.post(title: "Session ended", body: endBody(reason, waiting: waiting, omitSleep: true))
             return .restored
         }
-        notifier.post(title: Self.endTitle(reason, had: had), body: endBody(reason, waiting: waiting))
+        if !idleQuit {
+            notifier.post(title: Self.endTitle(reason, had: had), body: endBody(reason, waiting: waiting))
+        }
         return .restored
     }
 
