@@ -71,6 +71,7 @@ OSASCRIPT=/usr/bin/osascript
 LAUNCHCTL=/bin/launchctl
 SUDO=/usr/bin/sudo
 PLUTIL=/usr/bin/plutil
+PMSET=/usr/bin/pmset
 CODESIGN=/usr/bin/codesign
 LOCKF=/usr/bin/lockf
 DEFAULTS=/usr/bin/defaults
@@ -84,7 +85,7 @@ LOCK_TIMEOUT_SECONDS=10
 # How long to wait for the app to exit after asking it to quit.
 QUIT_WAIT_SECONDS=10
 # Longest one external call made by this script itself (pgrep, defaults,
-# launchctl, codesign) may run before it is stopped with SIGTERM, then
+# launchctl, codesign, pmset -g) may run before it is stopped with SIGTERM, then
 # SIGKILL. A call made under the recovery lock keeps the lock until it has
 # exited or been stopped, even if this run is killed first (see bounded()).
 # backstop.sh bounds its own commands; the two sudo calls
@@ -753,6 +754,24 @@ remove_owned() { # path...
   return 0
 }
 
+# Reads the live SleepDisabled into SLEEP_DISABLED, 1 or 0. Fails when pmset
+# fails, does not answer in time or prints a value that is neither. No
+# SleepDisabled line at all is 0, as the app reads it.
+SLEEP_DISABLED=""
+read_sleep_disabled() {
+  local rc=0 key value _
+  SLEEP_DISABLED=""
+  bounded "$PMSET" -g || rc=$?
+  (( rc == 0 )) || return 1
+  while read -r key value _; do
+    [[ "$key" == SleepDisabled ]] || continue
+    [[ "$value" == 0 || "$value" == 1 ]] || return 1
+    SLEEP_DISABLED="$value"
+    return 0
+  done <<< "$BOUNDED_OUTPUT"
+  SLEEP_DISABLED=0
+}
+
 abort_incomplete() { # backstop exit status, problem lines...
   local rc="$1"; shift
   cat >&2 <<MSG
@@ -855,6 +874,14 @@ app_running() {
   fi
   return "$rc"
 }
+
+# Whether Insomnia has sleep disabled, by its journal, before anything undoes
+# it: quitting the app ends a session, which clears this entry, and so does
+# the backstop. Step 4 reads the live setting against it.
+sleep_claimed=0
+if [[ -f "$STATE" && "$(extract "$STATE" sleepDisabledByUs || true)" == true ]]; then
+  sleep_claimed=1
+fi
 
 # 1. Quit the app --------------------------------------------------------------
 # Ask politely and wait. The app refuses to quit while it has unresolved
@@ -983,6 +1010,39 @@ if app_running; then
   exit 1
 fi
 
+# A clean journal says the restore ran, not that sleep is back on: pmset can
+# exit 0 while something else sets SleepDisabled again, and a journal that was
+# reset or deleted says nothing. The setting outlives a restart, and the
+# sudoers rule and the app that would warn about it go below. Sleep that this
+# run found claimed and that is still off stops the run here. Sleep that is
+# off with no claim may be another tool's: it is left alone and named, as the
+# app does at launch, so a rerun after the stop above always finishes.
+step "Checking that this Mac can sleep"
+sleep_left=""
+if ! read_sleep_disabled; then
+  sleep_left=unknown
+  echo "'pmset -g' did not say whether sleep is disabled; check it yourself with: pmset -g"
+elif [[ "$SLEEP_DISABLED" == 0 ]]; then
+  echo "sleep is not disabled"
+elif (( sleep_claimed == 1 )); then
+  cat >&2 <<MSG
+
+Uninstall stopped BEFORE removing anything: Insomnia had sleep disabled, the
+restore ran, and 'pmset -g' still reads SleepDisabled 1. This Mac would not
+sleep with its lid closed.
+
+Run this, then rerun this script:
+  sudo pmset -a disablesleep 0
+
+If 'pmset -g' reads SleepDisabled 1 again after that, another app or tool is
+setting it. The rerun then leaves that setting alone and finishes.
+MSG
+  exit 1
+else
+  sleep_left=disabled
+  echo "sleep is disabled (SleepDisabled 1), and Insomnia has no record of doing it; left as it is"
+fi
+
 step "Checking App Nap settings of agent apps"
 list_unrecorded_app_nap
 
@@ -1101,8 +1161,32 @@ else
 fi
 (( ${#kept_brightness[@]} == 0 )) || echo "Kept $STATE: it holds the brightness listed above."
 
+# What the check above found, after everything else, so it is the last thing
+# read: nothing left on this Mac will mention it again.
+sleep_note() {
+  if [[ "$sleep_left" == disabled ]]; then
+    cat <<MSG
+Sleep is still disabled on this Mac, so it stays awake with its lid closed,
+also after a restart. Insomnia has no record of disabling it. If no other app
+needs it that way, turn sleep back on with:
+  sudo pmset -a disablesleep 0
+MSG
+  elif [[ "$sleep_left" == unknown ]]; then
+    cat <<MSG
+Whether sleep is still disabled could not be read. If 'pmset -g' shows
+SleepDisabled 1, turn sleep back on with:
+  sudo pmset -a disablesleep 0
+MSG
+  fi
+}
 if (( remove_failures > 0 )); then
   echo "Done, except $remove_failures file(s) that could not be removed (named above)." >&2
+  sleep_note >&2
   exit 1
 fi
-echo "Done."
+if [[ -n "$sleep_left" ]]; then
+  echo "Done, except for one setting to check:"
+  sleep_note
+else
+  echo "Done."
+fi

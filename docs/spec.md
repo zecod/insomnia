@@ -1324,7 +1324,12 @@ Backstop, independent of the app:
   copy older installs left in Application Support. With no installed copy
   it runs the checkout's backstop anyway, which keeps the entries that
   need the binary without running it, so uninstall stops before removing
-  anything.
+  anything. A clean journal is not proof that sleep is back on, so
+  uninstall then reads `SleepDisabled` from `pmset -g`. Still 1 after a
+  journal that claimed it when the run began, it stops before removing
+  anything. Still 1 with no claim, it may be another tool's: it is left
+  alone, and the last lines name it and the command that clears it. A value
+  that cannot be read is reported the same way, never taken as sleep on.
 - The shell does not restore display or keyboard brightness either; both stay
   in the journal for the app. One flagged `displayRestoreRefused` or
   `keyboardRestoreRefused` is kept but does not make the journal dirty, so

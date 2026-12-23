@@ -1916,6 +1916,66 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.exists(fx.appsDir), "only the bundle goes, not its parent")
     }
 
+    /// The restore ran and the journal is clean, but SleepDisabled still
+    /// reads 1 (issue #176): the sudoers rule, the agent and the app stay.
+    /// The journal claims nothing on the rerun, so that one finishes and
+    /// says how to turn sleep back on.
+    func testUninstallStopsWhileSleepItDisabledIsStillOffAndTheRerunFinishes() throws {
+        try fx.installMachinery()
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        fx.setMode("pmset", "1")
+
+        let first = try fx.run(fx.uninstall)
+
+        XCTAssertNotEqual(first.status, 0)
+        XCTAssertTrue(first.stderr.contains("Uninstall stopped BEFORE removing anything"), first.stderr)
+        XCTAssertTrue(first.stderr.contains("sudo pmset -a disablesleep 0"), first.stderr)
+        XCTAssertEqual(try fx.stateJSON()["sleepDisabledByUs"] as? Bool, false, "the restore itself ran")
+        for kept in [fx.plist, fx.sudoers, fx.app, fx.installedBackstop] {
+            XCTAssertTrue(fx.exists(kept), kept.path)
+        }
+        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("launchctl") || $0.hasPrefix("sudo rm") }, "\(fx.calls())")
+
+        let rerun = try fx.run(fx.uninstall)
+
+        XCTAssertEqual(rerun.status, 0, rerun.stderr + rerun.stdout)
+        XCTAssertFalse(fx.exists(fx.sudoers))
+        XCTAssertFalse(fx.exists(fx.app))
+        XCTAssertTrue(rerun.stdout.contains("Sleep is still disabled on this Mac"), rerun.stdout)
+    }
+
+    /// Sleep disabled with nothing journaled may be another tool's: it is
+    /// left alone, and the last lines say so instead of a plain "Done.".
+    func testUninstallNamesSleepDisabledBySomethingElseAndLeavesIt() throws {
+        try fx.installMachinery()
+        fx.setMode("pmset", "1")
+
+        let r = try fx.run(fx.uninstall)
+
+        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
+        XCTAssertFalse(fx.exists(fx.app))
+        XCTAssertFalse(fx.calls().contains { $0.contains("disablesleep") }, "\(fx.calls())")
+        XCTAssertTrue(r.stdout.hasSuffix("  sudo pmset -a disablesleep 0\n"), r.stdout)
+        XCTAssertFalse(r.stdout.contains("Done.\n"), r.stdout)
+    }
+
+    /// A setting that cannot be read is not taken as sleep being on.
+    func testUninstallSaysWhenTheSleepSettingCannotBeRead() throws {
+        for mode in ["fail", "2"] {
+            let f = try ScriptFixture()
+            defer { f.destroy() }
+            try f.installMachinery()
+            f.setMode("pmset", mode)
+
+            let r = try f.run(f.uninstall)
+
+            XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
+            XCTAssertFalse(f.exists(f.app), mode)
+            XCTAssertTrue(r.stdout.contains("Whether sleep is still disabled could not be read"), "\(mode): \(r.stdout)")
+            XCTAssertFalse(r.stdout.contains("Done.\n"), r.stdout)
+        }
+    }
+
     func testUninstallPurgeRemovesOwnedFilesAndEmptyDirectoriesOnly() throws {
         try fx.installMachinery()
         try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
@@ -6872,6 +6932,7 @@ private final class ScriptFixture {
             "OSASCRIPT": bin.appendingPathComponent("osascript").path,
             "LAUNCHCTL": bin.appendingPathComponent("launchctl").path,
             "SUDO": bin.appendingPathComponent("sudo").path,
+            "PMSET": fakePmset,
             "CODESIGN": bin.appendingPathComponent("codesign").path,
             "DEFAULTS": bin.appendingPathComponent("defaults").path,
             "KILL": bin.appendingPathComponent("kill").path,
@@ -7130,7 +7191,18 @@ private final class ScriptFixture {
           *) exit 1 ;;
         esac
         """)
+        // pmset: `-g`, uninstall.sh's read of the live setting, prints
+        // SleepDisabled with the value in the mode (0 by default), or exits
+        // 1 in mode "fail". Anything else must go through sudo.
         try writeFake("pmset", """
+        if [[ "$*" == -g ]]; then
+          printf 'pmset -g\\n' >> "\(calls)"
+          value=0
+          [[ ! -f "\(r)/pmset.mode" ]] || value="$(cat "\(r)/pmset.mode")"
+          [[ "$value" != fail ]] || exit 1
+          printf 'System-wide power settings:\\n SleepDisabled\\t\\t%s\\nCurrently in use:\\n standby 1\\n' "$value"
+          exit 0
+        fi
         printf 'pmset DIRECT %s\\n' "$*" >> "\(calls)"
         exit 99
         """)

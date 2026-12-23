@@ -293,7 +293,10 @@ uninstaller runs the `scripts/backstop.sh` in the same folder.
 
 The uninstaller requests cleanup before removing the app, agent, and sudoers
 rule. If recovery is incomplete or the app refuses to quit, it stops; resolve
-the reported problem and retry. With the app it removes what an interrupted
+the reported problem and retry. It also stops if Insomnia had sleep disabled
+and `pmset -g` still shows `SleepDisabled 1` after the cleanup. If something
+else disabled sleep, it finishes and prints the command that turns sleep back
+on. With the app it removes what an interrupted
 install left beside it: `~/Applications/.Insomnia.app.previous`, and
 `.Insomnia.app.staging.*` directories of installs that are no longer running.
 Nothing else in `~/Applications` is touched. Purge removes owned files, not arbitrary
