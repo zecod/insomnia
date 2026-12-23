@@ -2,7 +2,7 @@
 
 Rules a change must keep, how the app and its recovery script split the work,
 and designs that look odd but are deliberate. Read this before changing
-anything in `Sources/Insomnia/Core`, `Sources/Insomnia/System` or `scripts`.
+anything in `Sources/Sahar/Core`, `Sources/Sahar/System` or `scripts`.
 
 ## Rules
 
@@ -25,7 +25,7 @@ anything in `Sources/Insomnia/Core`, `Sources/Insomnia/System` or `scripts`.
   (Session) also updates journal_shape_problems and the key reads in
   scripts/backstop.sh and scripts/uninstall.sh, states what the shell does
   with the new key (undo it, keep it for the app, or ignore it), and adds or
-  changes cases in Tests/InsomniaTests/RecoveryScriptTests.swift. The app's
+  changes cases in Tests/SaharTests/RecoveryScriptTests.swift. The app's
   decoder keeps accepting a journal written by an older build or by
   backstop.sh.
 - **Backstop armed before sleep is disabled** (high). Sleep is disabled (sudo
@@ -52,9 +52,9 @@ anything in `Sources/Insomnia/Core`, `Sources/Insomnia/System` or `scripts`.
 - **Only verified pids are resumed** (high). SIGCONT is sent only to a
   journaled pid whose recorded identity still matches the live process: start
   time to the microsecond and boot session in the app, and in the app binary
-  that backstop.sh runs for entries that record startedAtMicros (Insomnia
+  that backstop.sh runs for entries that record startedAtMicros (Sahar
   --resume-frozen, with a time limit, run only when the installed bundle's
-  Info.plist declares InsomniaResumeFrozenVersion equal to
+  Info.plist declares SaharResumeFrozenVersion equal to
   RESUME_FROZEN_VERSION; a timeout, a missing declaration, or any answer that
   is not exactly one expected line per entry keeps the entries); start time to
   the second and boot session in backstop.sh only for entries without
@@ -93,7 +93,7 @@ anything in `Sources/Insomnia/Core`, `Sources/Insomnia/System` or `scripts`.
   started with the shell builtin `kill`; every signal to a process the script
   did not start goes through `$KILL`.
 - **Sudoers rule is four exact lines** (high). The file install.sh writes to
-  /etc/sudoers.d/insomnia grants NOPASSWD for exactly these four commands and
+  /etc/sudoers.d/sahar grants NOPASSWD for exactly these four commands and
   nothing else: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a
   disablesleep 0, /usr/bin/pmset -b lowpowermode 1, /usr/bin/pmset -b
   lowpowermode 0. No wildcard, no ALL, no bare /usr/bin/pmset, no other
@@ -101,12 +101,12 @@ anything in `Sources/Insomnia/Core`, `Sources/Insomnia/System` or `scripts`.
   SleepGuard.swift runs only those four argument lists, and README.md,
   docs/install.md, SECURITY.md and docs/spec.md list the same four.
 - **Behavior changes come with regression tests** (medium). A behavior change
-  comes with a regression test in Tests/InsomniaTests that exercises the
+  comes with a regression test in Tests/SaharTests that exercises the
   changed path and asserts the observable outcome (journal contents, the
   fake's recorded calls and their order, the script's exit code and the
   journal it leaves), not only that a mock method was called. App code is
   tested through the injected system dependencies and the fakes in
-  TestSupport.swift with a temporary journal (TempHome, INSOMNIA_HOME);
+  TestSupport.swift with a temporary journal (TempHome, SAHAR_HOME);
   scripts are tested through a patched private copy with fake tools, as
   RecoveryScriptTests and PackagingTests do.
 - **Tests never touch the live machine** (high). A test never runs pmset with
@@ -114,7 +114,7 @@ anything in `Sources/Insomnia/Core`, `Sources/Insomnia/System` or `scripts`.
   itself, never reads, adds or deletes login Keychain items, never writes
   another app's preferences (CFPreferences or defaults), never runs
   install.sh, uninstall.sh, backstop.sh or simulate-lid.sh unpatched against
-  the real home, and never touches ~/Library/Application Support/Insomnia,
+  the real home, and never touches ~/Library/Application Support/Sahar,
   ~/Library/LaunchAgents or /etc. tmux cases use a private server socket, not
   the contributor's panes.
 - **Unified log keeps identifying data private** (high). Nothing
@@ -122,7 +122,7 @@ anything in `Sources/Insomnia/Core`, `Sources/Insomnia/System` or `scripts`.
   hotspot name, tmux target or pane id, process name, bundle id, app name,
   path under the home directory, or pane content. Such values keep the default
   private privacy; only fixed phrases, counts, numbers and error kinds may be
-  marked privacy: .public. The plain-text insomnia.log file is a separate
+  marked privacy: .public. The plain-text sahar.log file is a separate
   local file and may hold them (SECURITY.md).
 - **Real mac checks need hardware evidence** (high). New behavior that needs a
   check on a real Mac adds an item to the 'Real-Mac checks before a release'
@@ -138,10 +138,10 @@ anything in `Sources/Insomnia/Core`, `Sources/Insomnia/System` or `scripts`.
 
 ## How recovery works
 
-The app writes two JSON files under `~/Library/Application Support/Insomnia`
-(or `INSOMNIA_HOME`): `session.json`, whose `endsAt` is the only thing that
+The app writes two JSON files under `~/Library/Application Support/Sahar`
+(or `SAHAR_HOME`): `session.json`, whose `endsAt` is the only thing that
 keeps sleep disabled, and `state.json` (`RuntimeState`), the journal of
-everything Insomnia changed and must undo. Every change is journaled before
+everything Sahar changed and must undo. Every change is journaled before
 it is made and undone from the journal, never from memory. A session starts
 by writing both files, arming the launchd backstop, and only then running
 `sudo -n pmset -a disablesleep 1`; it never starts without the backstop.
@@ -155,10 +155,10 @@ missing or expired it runs `sudo -n pmset -a disablesleep 0` and
 journaled pid that still exists, is stopped, started in this boot session at
 the journaled second, and belongs to this user. Entries that record
 `startedAtMicros` it never signals itself: it hands them to the installed
-app binary (`Insomnia --resume-frozen <seconds>`), which checks each to the
+app binary (`Sahar --resume-frozen <seconds>`), which checks each to the
 microsecond and signals it, and keeps them on any unexpected answer. It runs
 the binary only when the bundle's `Info.plist` declares
-`InsomniaResumeFrozenVersion` equal to its `RESUME_FROZEN_VERSION`, and the
+`SaharResumeFrozenVersion` equal to its `RESUME_FROZEN_VERSION`, and the
 binary keeps the recovery lock on fd 9 until it ends itself after
 `<seconds>`. It keeps, and never
 restores, `savedOutputVolume`, `savedMuted`, `savedAudioOutputs`,
@@ -233,31 +233,31 @@ A change that breaks one of these is a bug; the behavior itself is not.
   the session ends: `scheduleReassert(nil, nil)` returns early and leaves a
   scheduled task alive. powerd re-applies its own remembered brightness a
   moment after the wake, and a session ending inside that window does not
-  change that; the write after Insomnia's own Low Power Mode ends also needs
+  change that; the write after Sahar's own Low Power Mode ends also needs
   the task to survive the empty undo. A new lid close journals fresh values
   before it darkens, and the task checks the journal before it writes.
-  Raised on PR #15 and withdrawn.
+  Raised on Insomnia PR #15 and withdrawn.
 - `SessionManager.swift`, `settleDisplayAfterLowPower`. The display write
-  after Insomnia's own Low Power Mode ends is best effort: a failed write is
+  after Sahar's own Low Power Mode ends is best effort: a failed write is
   logged and `displayRestoredUnderLowPower` is dropped, not retried, because
   the only later place to retry is a restore where the mode is no longer
   ours, by which time the panel has been the user's for an unknown time.
-  The brightness keys fix it. Raised on PR #15 and withdrawn; spec section 4.
+  The brightness keys fix it. Raised on Insomnia PR #15 and withdrawn; spec section 4.
 - `SessionManager.swift`, the re-assert window. A brightness change the user
   makes inside the 2 s window after a lid open is overwritten by the second
-  write. Documented and accepted (PR #11, spec section 4).
+  write. Documented and accepted (Insomnia PR #11, spec section 4).
 - `AppServices.swift`, the display sampling hold. Display brightness sampling
   is held while `lowPowerSetByUs` is true, whether or not something else has
   since cleared the physical mode. The flag means ownership; nothing polls
   pmset during a session, and the floor driver and session end act on the
-  same flag. Known and accepted on PR #15.
+  same flag. Known and accepted on Insomnia PR #15.
 - `StatusWidthWriter.swift` and `StatusItemController.swift`.
   `NSStatusItem.length` is written once per layout change, never per frame,
   because every write makes Control Center re-lay out the whole menu bar and
   blocks the app's next render commit for 8 to 130 ms. A countdown whose
   leading field loses a digit (10:00:00 to 9:59:59, 10d to 9d) causes one
   more write by design; a padded fixed-width countdown is not wanted. The
-  digit-boundary finding on PR #13 was withdrawn. A return to per-frame
+  digit-boundary finding on Insomnia PR #13 was withdrawn. A return to per-frame
   length writes is a regression and should be flagged.
 - `AppNap.swift`. Writing `NSAppSleepDisabled` into agent apps' preferences
   is opt-in and off by default. With it on, the previous value is journaled
@@ -273,7 +273,7 @@ A change that breaks one of these is a bug; the behavior itself is not.
   supervising subshell keeps the lock until the command ends, so every later
   app start and backstop run is refused as "lock held" until then. Killing
   sudo would orphan a root pmset outside any transaction.
-- `backstop.sh`, `run_app_bounded`. The `Insomnia --resume-frozen` call
+- `backstop.sh`, `run_app_bounded`. The `Sahar --resume-frozen` call
   is killed with SIGKILL when SIGTERM plus 3 s does not end it, unlike
   `run_bounded`: it is the user's own unprivileged binary, and once SIGKILL
   is delivered it runs no more code, so it cannot signal anything later.
@@ -294,8 +294,8 @@ A change that breaks one of these is a bug; the behavior itself is not.
   unblocking it, so an orphaned binary frees the lock on its own. One that
   is still alive after SIGKILL keeps the lock until the kernel ends it.
 - `backstop.sh`, `resume_via_app`, and `uninstall.sh`, step 3. The shell
-  runs the binary only when `INSOMNIA_INFO` declares
-  `InsomniaResumeFrozenVersion` equal to `RESUME_FROZEN_VERSION`; otherwise
+  runs the binary only when `SAHAR_INFO` declares
+  `SaharResumeFrozenVersion` equal to `RESUME_FROZEN_VERSION`; otherwise
   it keeps those entries without running anything, because an older build
   would start the menu bar app. `install.sh` copies the binary before
   `Info.plist`. `uninstall.sh` runs the checkout's backstop only when the
@@ -314,7 +314,7 @@ A change that breaks one of these is a bug; the behavior itself is not.
   Legacy `frozenPids` are never signaled or cleared there, even when the
   pid is gone (spec section 8).
 - `ProcessControl.swift`, `LidActions.swift`, `backstop.sh`. Only pids
-  Insomnia stopped are resumed, and only when the journaled identity still
+  Sahar stopped are resumed, and only when the journaled identity still
   matches. Provisional entries written before the kernel confirmed the stop
   (identity nil) are never signaled and stay journaled for manual
   inspection. One exception: when the write that confirms a freeze fails,
@@ -333,7 +333,7 @@ A change that breaks one of these is a bug; the behavior itself is not.
   disabled a closed Mac otherwise runs at full speed and heats up. One
   evaluation owns the mode across the lid, battery and thermal causes and
   switches it off only when none holds. A lid-caused change is logged, not
-  announced (spec sections 4 and 6, PR #10).
+  announced (spec sections 4 and 6, Insomnia PR #10).
 - `SessionManager.swift`, `performStart`. `session.json` and
   `sleepDisabledByUs` are written and `LaunchdBackstop.arm()` has succeeded
   before `pmset -a disablesleep 1` runs. Quitting the app always ends the
@@ -348,7 +348,7 @@ A change that breaks one of these is a bug; the behavior itself is not.
   `disablesleep`, `pmset -b` for `lowpowermode`, so the guard behaves the
   same with and without a charger (spec open decisions).
 - `Log.swift`. Every log line is also appended as plain text to
-  `insomnia.log`, a local file shared with `backstop.sh` so one file tells
+  `sahar.log`, a local file shared with `backstop.sh` so one file tells
   the whole story. That file may contain SSIDs, process metadata and tmux
   target names (SECURITY.md). The privacy rule applies to the unified log.
 - `LidActions.swift`. Lid events do nothing when no session is active

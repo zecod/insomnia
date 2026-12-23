@@ -2,28 +2,28 @@
 import PackageDescription
 
 let package = Package(
-    name: "Insomnia",
+    name: "Sahar",
     platforms: [
         .macOS(.v26),
     ],
     targets: [
         .executableTarget(
-            name: "Insomnia",
-            path: "Sources/Insomnia",
+            name: "Sahar",
+            path: "Sources/Sahar",
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]
         ),
-        // Test-only C target. Its constructor points INSOMNIA_HOME at a temp
+        // Test-only C target. Its constructor points SAHAR_HOME at a temp
         // directory when the test bundle loads, before any test can log.
         .target(
-            name: "InsomniaTestHome",
-            path: "Tests/InsomniaTestHome"
+            name: "SaharTestHome",
+            path: "Tests/SaharTestHome"
         ),
         .testTarget(
-            name: "InsomniaTests",
-            dependencies: ["Insomnia", "InsomniaTestHome"],
-            path: "Tests/InsomniaTests",
+            name: "SaharTests",
+            dependencies: ["Sahar", "SaharTestHome"],
+            path: "Tests/SaharTests",
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]

@@ -1,5 +1,11 @@
 # Release validation
 
+**No Sahar release has been validated yet.** Sahar is based on
+[Insomnia](https://github.com/krishhgg/Insomnia), and everything below records
+checks of Insomnia builds by its maintainer, kept unchanged as background. The
+versions, commits, issue numbers and names in it are Insomnia's. Sahar's own
+results go above them once its first release has been checked on a real Mac.
+
 This page records the real-Mac checks each release passed and the audits
 behind the safety fixes. It is not a certification that unattended or
 lid-closed use is safe. The checks to run before the next release are in
