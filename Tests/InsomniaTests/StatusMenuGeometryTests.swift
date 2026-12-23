@@ -50,6 +50,31 @@ final class StatusMenuGeometryTests: XCTestCase {
         XCTAssertNil(menu.items[0].action)
     }
 
+    /// The right-click menu opens beneath the icon, not at the pointer over
+    /// the menu bar (issue #174): the event handed to AppKit is the click
+    /// itself, moved to the button's bottom edge.
+    func testTheContextMenuIsAnchoredBeneathTheButton() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 120, height: 30),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        let content = try XCTUnwrap(window.contentView)
+        let button = NSButton(frame: NSRect(x: 40, y: 4, width: 48, height: 22))
+        content.addSubview(button)
+        for (type, flags) in [(NSEvent.EventType.rightMouseDown, NSEvent.ModifierFlags()), (.leftMouseDown, .control)] {
+            let click = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: 70, y: 18), modifierFlags: flags, timestamp: 12,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 7, clickCount: 1, pressure: 1))
+
+            let anchored = StatusItemController.menuAnchorEvent(for: click, beneath: button)
+
+            XCTAssertEqual(anchored.locationInWindow, NSPoint(x: 40, y: 4))
+            XCTAssertEqual(anchored.type, type)
+            XCTAssertEqual(anchored.windowNumber, click.windowNumber)
+            XCTAssertEqual(anchored.modifierFlags.contains(.control), flags.contains(.control))
+            XCTAssertEqual(anchored.timestamp, click.timestamp)
+        }
+    }
+
     private func makeMenu(_ items: [StatusMenu.Item]) -> NSMenu {
         StatusMenu.menu(items, target: nil,
                         endSession: NSSelectorFromString("endSession"),

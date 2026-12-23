@@ -2150,10 +2150,32 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             relaunchBrowser: #selector(menuRelaunchBrowser(_:)),
             stopWaitingForOutput: #selector(menuStopWaitingForOutput(_:))
         )
-        // Pass the original event so AppKit chooses contextual-menu chrome
-        // and placement, including Control-click and mirrored menu bars.
+        // An event of the click's own kind and window, moved to the button's
+        // bottom edge: AppKit keeps the contextual-menu chrome and the right
+        // display for Control-click and mirrored menu bars, and the menu
+        // opens beneath the icon instead of at the pointer, over the bar.
         // The status item stays free to handle its ordinary primary click.
-        NSMenu.popUpContextMenu(menu, with: event, for: button)
+        NSMenu.popUpContextMenu(menu, with: Self.menuAnchorEvent(for: event, beneath: button), for: button)
+    }
+
+    /// `event` with its location at the button's bottom leading corner. The
+    /// event itself when AppKit cannot make the copy: a menu at the pointer
+    /// is better than none.
+    static func menuAnchorEvent(for event: NSEvent, beneath button: NSView) -> NSEvent {
+        let bounds = button.bounds
+        let leading = button.userInterfaceLayoutDirection == .rightToLeft ? bounds.maxX : bounds.minX
+        let corner = NSPoint(x: leading, y: button.isFlipped ? bounds.maxY : bounds.minY)
+        return NSEvent.mouseEvent(
+            with: event.type,
+            location: button.convert(corner, to: nil),
+            modifierFlags: event.modifierFlags,
+            timestamp: event.timestamp,
+            windowNumber: event.windowNumber,
+            context: nil,
+            eventNumber: event.eventNumber,
+            clickCount: event.clickCount,
+            pressure: event.pressure
+        ) ?? event
     }
 
     /// Refresh both menu presentations through the same path, including

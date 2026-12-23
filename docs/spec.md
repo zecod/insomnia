@@ -1852,7 +1852,8 @@ relaunch actions, End session while running, Settings, and Quit. End session
 uses the same journaled restoration as the hold control; it leaves the app
 open. Wi-Fi occupies its own status row below the lid, power and battery row.
 The right-click menu anchors to the same persistent status button in every mode
-using AppKit's native context-menu presentation. Read-only rows fit their text
+using AppKit's native context-menu presentation, and opens beneath the icon, not
+at the pointer. Read-only rows fit their text
 without reserving a keyboard-shortcut column, while action rows retain the
 native shortcut layout and menu padding.
 
