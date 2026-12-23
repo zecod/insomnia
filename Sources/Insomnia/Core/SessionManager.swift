@@ -115,6 +115,11 @@ final class SessionManager {
                 || config.countdownStyle != oldValue.countdownStyle {
                 countdownPresentationChanged()
             }
+            let newHotspot = HotspotSSID.normalized(config.hotspotSSID)
+            let oldHotspot = HotspotSSID.normalized(oldValue.hotspotSSID)
+            if !newHotspot.utf8.elementsEqual(oldHotspot.utf8) {
+                HotspotSpellingCache.shared.syncConfiguredSSID(newHotspot)
+            }
         }
     }
     /// Minute-granularity remaining time for the popover ("2h 14m").
